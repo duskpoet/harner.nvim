@@ -107,22 +107,20 @@ M.tools.show_text = {
 				vim.cmd(cfg.mode == "vsplit" and "vsplit" or "split")
 			end
 			win = vim.api.nvim_get_current_win()
-			local wrap = vim.wo[win].wrap
 			vim.api.nvim_win_set_buf(win, buf)
-			vim.wo[win].winbar = "%#Title# " .. title:gsub("%%", "%%%%") .. " %*"
+			-- local to the text buffer: the next buffer shown here gets the
+			-- window's own winbar and wrap back
+			vim.wo[win][0].winbar = "%#Title# " .. title:gsub("%%", "%%%%") .. " %*"
 			-- With the blank buffer gone no window holds an ordinary buffer:
 			-- the mark keeps this one the target (chat.target_win) so the
 			-- next tool call does not open an empty window again.
-			vim.w[win].harner_reused = reuse and { wrap = wrap } or nil
+			vim.w[win].harner_reused = reuse or nil
 			if reuse then
-				-- the window outlives the text: give it back as it was
 				vim.api.nvim_create_autocmd("BufWinLeave", {
 					buffer = buf,
 					once = true,
 					callback = function()
 						if vim.api.nvim_win_is_valid(win) then
-							vim.wo[win].winbar = ""
-							vim.wo[win].wrap = wrap
 							vim.w[win].harner_reused = nil
 						end
 						-- the replaced buffer is not left behind in :ls
@@ -147,7 +145,7 @@ M.tools.show_text = {
 				end
 			end
 		end
-		vim.wo[win].wrap = true
+		vim.wo[win][0].wrap = true
 		vim.keymap.set("n", "q", close, { buffer = buf, nowait = true, desc = "Close harner window" })
 		return string.format("Displayed %d lines titled %q to the user.", #lines, title)
 	end,
@@ -246,9 +244,6 @@ local function display_win(buf)
 	vim.cmd("split")
 	side_win = vim.api.nvim_get_current_win()
 	if shown then
-		-- the split copied the text window's title and wrap
-		vim.wo[side_win].winbar = ""
-		vim.wo[side_win].wrap = shown.wrap
 		vim.w[side_win].harner_reused = nil
 	end
 	return side_win

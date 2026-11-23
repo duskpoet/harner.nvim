@@ -201,8 +201,8 @@ local function set_winbar(chat, state)
 		if chat.queue and #chat.queue > 0 then
 			badge = string.format(" · %%#DiagnosticInfo#%d queued%%*", #chat.queue) .. badge
 		end
-		vim.wo[win].winhighlight = "WinBar:HarnerWinBar,WinBarNC:HarnerWinBarNC"
-		vim.wo[win].winbar = string.format(
+		vim.wo[win][0].winhighlight = "WinBar:HarnerWinBar,WinBarNC:HarnerWinBarNC"
+		vim.wo[win][0].winbar = string.format(
 			"%%#Title# harner #%d %%* %s%s%s",
 			chat.id,
 			state:gsub("%%", "%%%%"),
@@ -762,6 +762,22 @@ function M.ensure()
 	return chat
 end
 
+---Window options of the chat window. `[0]` makes them `:setlocal`: plain
+---`vim.wo[win]` is `:set` and would also change the global values every later
+---window inherits (signcolumn=no, conceallevel=2 everywhere). Being local to
+---the buffer shown, they are set again whenever another chat is swapped in.
+---@param win integer
+local function win_opts(win)
+	local wo = vim.wo[win][0]
+	wo.wrap = true
+	wo.linebreak = true
+	wo.number = false
+	wo.relativenumber = false
+	wo.signcolumn = "no"
+	wo.winfixwidth = true
+	require("harner.render").setup_win(win)
+end
+
 ---Show the chat in a right-hand split (or focus the existing window).
 ---@param chat HarnerChat
 ---@param focus boolean|nil move the cursor into the chat window (default true)
@@ -790,13 +806,7 @@ local function open_win(chat, focus)
 	local win = vim.api.nvim_get_current_win()
 	vim.api.nvim_win_set_buf(win, buf)
 	vim.api.nvim_win_set_width(win, width)
-	vim.wo[win].wrap = true
-	vim.wo[win].linebreak = true
-	vim.wo[win].number = false
-	vim.wo[win].relativenumber = false
-	vim.wo[win].signcolumn = "no"
-	vim.wo[win].winfixwidth = true
-	require("harner.render").setup_win(win)
+	win_opts(win)
 	M.refresh_winbar(chat)
 	vim.api.nvim_win_set_cursor(win, { vim.api.nvim_buf_line_count(buf), 0 })
 	M.current = chat.id
@@ -816,7 +826,7 @@ local function show(chat, focus)
 		return open_win(chat, focus)
 	end
 	vim.api.nvim_win_set_buf(win, buf_of(chat))
-	require("harner.render").setup_win(win)
+	win_opts(win)
 	M.current = chat.id
 	M.refresh_winbar(chat)
 	if focus ~= false then

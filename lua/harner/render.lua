@@ -52,8 +52,8 @@ function M.setup_win(win)
 	if not M.enabled() then
 		return
 	end
-	vim.wo[win].conceallevel = cfg().conceal == false and 0 or 2
-	vim.wo[win].concealcursor = "" -- the cursor line shows the raw markdown
+	vim.wo[win][0].conceallevel = cfg().conceal == false and 0 or 2
+	vim.wo[win][0].concealcursor = "" -- the cursor line shows the raw markdown
 end
 
 -- ── tables ──────────────────────────────────────────────────────────────

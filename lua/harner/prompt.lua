@@ -168,12 +168,12 @@ function M.open(opts)
 
 	local win = vim.api.nvim_open_win(buf, true, layout())
 	state.win = win
-	vim.wo[win].wrap = true
-	vim.wo[win].linebreak = true
-	vim.wo[win].number = false
-	vim.wo[win].relativenumber = false
-	vim.wo[win].signcolumn = "no"
-	vim.wo[win].cursorline = false
+	vim.wo[win][0].wrap = true
+	vim.wo[win][0].linebreak = true
+	vim.wo[win][0].number = false
+	vim.wo[win][0].relativenumber = false
+	vim.wo[win][0].signcolumn = "no"
+	vim.wo[win][0].cursorline = false
 	resize()
 
 	local function submit()

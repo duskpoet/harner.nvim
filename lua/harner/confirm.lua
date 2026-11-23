@@ -91,7 +91,7 @@ local function minimize(st)
 		noautocmd = true,
 		zindex = 60,
 	})
-	vim.wo[st.chip].winhighlight = "NormalFloat:HarnerConfirmTitle"
+	vim.wo[st.chip][0].winhighlight = "NormalFloat:HarnerConfirmTitle"
 end
 
 ---@param st HarnerConfirmState
@@ -283,14 +283,14 @@ function M.ask(opts, cb)
 		footer_pos = "center",
 		zindex = 60,
 	})
-	vim.wo[win].winhighlight = "NormalFloat:HarnerConfirmNormal,FloatBorder:HarnerConfirmBorder"
-	vim.wo[win].wrap = true
-	vim.wo[win].linebreak = true
-	vim.wo[win].breakindent = true
+	vim.wo[win][0].winhighlight = "NormalFloat:HarnerConfirmNormal,FloatBorder:HarnerConfirmBorder"
+	vim.wo[win][0].wrap = true
+	vim.wo[win][0].linebreak = true
+	vim.wo[win][0].breakindent = true
 	local height = vim.api.nvim_win_text_height(win, {}).all
 	vim.api.nvim_win_set_height(win, math.max(1, math.min(height, vim.o.lines - 8)))
 	if first_item then
-		vim.wo[win].cursorline = true
+		vim.wo[win][0].cursorline = true
 		vim.api.nvim_win_set_cursor(win, { first_item, 0 })
 	end
 
@@ -391,9 +391,9 @@ function M.input(opts, cb)
 		footer_pos = "center",
 		zindex = 60,
 	})
-	vim.wo[win].winhighlight = "NormalFloat:HarnerConfirmNormal,FloatBorder:HarnerConfirmBorder"
-	vim.wo[win].wrap = true
-	vim.wo[win].linebreak = true
+	vim.wo[win][0].winhighlight = "NormalFloat:HarnerConfirmNormal,FloatBorder:HarnerConfirmBorder"
+	vim.wo[win][0].wrap = true
+	vim.wo[win][0].linebreak = true
 	local function fit()
 		if vim.api.nvim_win_is_valid(win) then
 			local h = vim.api.nvim_win_text_height(win, {}).all

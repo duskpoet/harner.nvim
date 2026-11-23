@@ -187,4 +187,19 @@ check(#vim.api.nvim_tabpage_list_wins(0) == 1, "q closes a split text window")
 tools.call("show_text", { title = "T", content = "hello" })
 check(vim.api.nvim_win_get_buf(blank_win) == vim.fn.bufnr(dir .. "/c.txt"), "file window untouched")
 
+-- window options stay local: chat split, chat swap, popup, show_text and
+-- render must not change the global defaults later windows inherit
+vim.go.number = true
+chat.open()
+require("harner.prompt").open()
+vim.cmd("close")
+chat.new()
+local cw = vim.fn.bufwinid(chat.chats[chat.current].buf)
+chat.show(a)
+check(not vim.wo[cw].number and vim.wo[cw].signcolumn == "no", "chat options set again on swap")
+check(vim.wo[cw].conceallevel == 2, "conceal set again on swap")
+for name, want in pairs({ signcolumn = "auto", conceallevel = 0, concealcursor = "", number = true, linebreak = false, winbar = "", winfixwidth = false, breakindent = false }) do
+	check(vim.go[name] == want, "global " .. name .. " untouched: " .. tostring(vim.go[name]))
+end
+
 t.finish()

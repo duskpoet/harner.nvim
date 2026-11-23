@@ -96,11 +96,12 @@ All modules live in `lua/harner/`:
   from the NERDTree window targets the file window next to it).
   `show_text` (split modes) takes over a target holding an untouched
   `[No Name]` buffer instead of splitting it (the split left an empty window
-  beside the text) and marks the window `w:harner_reused = {wrap}`:
+  beside the text) and marks the window `w:harner_reused = true`:
   `target_win()` returns a marked window before its `topleft vnew` last
   resort, `display_win()` splits it rather than replacing the text, `q`
-  there switches back to the blank buffer, and `BufWinLeave` restores
-  winbar / wrap, drops the mark and deletes the blank buffer if hidden.
+  there switches back to the blank buffer, and `BufWinLeave` drops the mark
+  and deletes the blank buffer if hidden. The title winbar and `wrap` are
+  `:setlocal` on the text buffer, so the next buffer in the window has none.
 - `render.lua` — transcript decorations (`config.render`). `attach(buf,
   limit)` hooks `nvim_buf_attach` and re-renders the whole buffer 40 ms after
   the last change (namespace `harner_render`, errors reported once). Markdown
@@ -521,6 +522,12 @@ except the paths `auto.writes_blocker` flags).
 ## Conventions and gotchas
 
 - Tabs for indentation, same as the sibling modules in `lua/`.
+- Set window options with `vim.wo[win][0].x = …` (`:setlocal`), never
+  `vim.wo[win].x = …`: that is `:set` and also changes the global value every
+  later window inherits (it left users with `signcolumn=no`, `conceallevel=2`
+  everywhere). Local values belong to the buffer shown, so a buffer swapped
+  into the window needs them again (`win_opts()` in chat.lua); chats_test
+  checks the globals stay untouched.
 - Never `print()` in `bridge.lua`: stdout is the MCP channel. Log to stderr.
 - `vim.json.encode({})` yields `[]`. Use `vim.empty_dict()` for empty JSON
   objects (MCP `capabilities.tools`, empty `properties`).
