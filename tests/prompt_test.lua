@@ -190,4 +190,25 @@ check(vim.fn.bufnr(root .. "/no/such/file.lua") == -1, "missing file: no empty b
 cur.ref = { path = abs, first = 100000, last = 100002 }
 res = require("harner.tools").call("get_selection", {})
 check(res.isError and res.content[1].text:find("no longer exist", 1, true), "past the end: " .. res.content[1].text)
+
+-- posting from a focused chat window scrolled up still follows the answer
+-- (CursorMoved does not fire under -l, so chat.follow is set by hand)
+local cwin = vim.fn.bufwinid(cur.buf)
+vim.api.nvim_set_current_win(cwin)
+vim.api.nvim_win_set_cursor(cwin, { 1, 0 })
+cur.follow = false
+local function at_end() return vim.api.nvim_win_get_cursor(cwin)[1] == vim.api.nvim_buf_line_count(cur.buf) end
+chat.ask("scroll please", cwin)
+check(at_end(), "focused chat: posting moves to the end")
+started[#started].on_text("one\ntwo\nthree\nfour\nfive\n")
+check(at_end(), "focused chat: a multi-line chunk keeps following")
+vim.api.nvim_win_set_cursor(cwin, { 1, 0 })
+cur.follow = false
+started[#started].on_text("more\nlines\n")
+check(vim.api.nvim_win_get_cursor(cwin)[1] == 1, "focused chat: moved up, output leaves the cursor alone")
+chat.ask("queued while reading", cwin)
+started[#started].on_done({})
+check(started[#started].prompt == "queued while reading", "focused chat: queued prompt sent")
+check(vim.api.nvim_win_get_cursor(cwin)[1] == 1, "focused chat: run end and queued send leave the cursor alone")
+started[#started].on_done({})
 t.finish()

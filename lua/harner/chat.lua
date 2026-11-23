@@ -257,19 +257,24 @@ local function last_sep_index(buf)
 	return nil, lines
 end
 
-local function scroll_to_end(chat)
+---Keep the chat window on the newest line. A focused chat window follows
+---only while `chat.follow` is set: posting sets it, moving the cursor off
+---the last line clears it (CursorMoved), `G` sets it again. A flag rather
+---than "is the cursor near the end", since a multi-line chunk or lines the
+---renderer inserts would otherwise leave the cursor behind and stop following.
+---@param force boolean|nil follow from now on (the user just posted)
+local function scroll_to_end(chat, force)
+	if force then
+		chat.follow = true
+	end
 	local win = chat_win(chat)
 	if not win then
 		return
 	end
-	local n = vim.api.nvim_buf_line_count(chat.buf)
-	if win == vim.api.nvim_get_current_win() then
-		local cur = vim.api.nvim_win_get_cursor(win)[1]
-		if cur < n - 3 then
-			return -- user scrolled up, leave them alone
-		end
+	if win == vim.api.nvim_get_current_win() and chat.follow == false then
+		return -- user moved up to read, leave them alone
 	end
-	vim.api.nvim_win_set_cursor(win, { n, 0 })
+	vim.api.nvim_win_set_cursor(win, { vim.api.nvim_buf_line_count(chat.buf), 0 })
 end
 
 local function append_text(chat, text)
@@ -538,7 +543,7 @@ send_chat = function(chat, opts)
 	if not opts.queued then
 		vim.cmd("stopinsert")
 	end
-	scroll_to_end(chat)
+	scroll_to_end(chat, not opts.queued)
 	require("harner.term").started()
 	set_winbar(chat, "thinking…")
 
@@ -589,10 +594,6 @@ send_chat = function(chat, opts)
 			require("harner.term").finished(chat.cancelled, not result or result.is_error == true)
 			set_winbar(chat, cost and string.format("idle · $%.3f last", cost) or "idle")
 			M.save(chat)
-			local win = chat_win(chat)
-			if win and win == vim.api.nvim_get_current_win() then
-				vim.api.nvim_win_set_cursor(win, { vim.api.nvim_buf_line_count(buf), 0 })
-			end
 			-- a cancelled or failed run (no result, or an error result such as
 			-- an API/auth error) does not start the queue: the queued prompts
 			-- become the draft instead
@@ -718,6 +719,15 @@ attach_buf = function(chat)
 		end)
 	end
 
+	vim.api.nvim_create_autocmd("CursorMoved", {
+		buffer = buf,
+		callback = function()
+			local win = vim.api.nvim_get_current_win()
+			if vim.api.nvim_win_get_buf(win) == buf then
+				chat.follow = vim.api.nvim_win_get_cursor(win)[1] >= vim.api.nvim_buf_line_count(buf)
+			end
+		end,
+	})
 	vim.api.nvim_create_autocmd({ "BufUnload", "BufWipeout" }, {
 		buffer = buf,
 		callback = function()
