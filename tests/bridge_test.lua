@@ -178,7 +178,8 @@ check(eshown and eshown.buf == ebuf and eshown.cursor == 12, "edit_file showed t
 local emarks = eshown and eshown.marks or {}
 check(#emarks == 1 and emarks[1][2] == 11 and emarks[1][4].end_row == 14, "edit_file highlighted the edited lines")
 check(fshown and eshown and fshown.win == eshown.win, "open_file reused the window of the Claude-edited buffer instead of splitting")
-check(text(27):find("^Saved .*%(14 lines%)") ~= nil and not is_err(27), "save_file wrote the buffer: " .. text(27))
+check(text(20):find("Saved.", 1, true) ~= nil and not vim.bo[ebuf].modified, "edit_file saved the buffer: " .. text(20))
+check(text(27):find("no unsaved changes", 1, true) ~= nil, "save_file after edit_file has nothing left to save: " .. text(27))
 check(text(28):find("Wrote", 1, true) ~= nil and vim.deep_equal(vim.fn.readfile(tmp .. "/new.txt"), { "a", "b" }), "write_file created new.txt: " .. text(28))
 check(is_err(29) and text(29):find("declined", 1, true) and vim.uv.fs_stat(tmp .. "/decline-me.txt") == nil, "write_file declined leaves no file: " .. text(29))
 check(is_err(30) and text(30):find("directory does not exist", 1, true), "write_file missing dir errors without create_dirs: " .. text(30))
@@ -187,7 +188,9 @@ check(is_err(32) and text(32):find("not open", 1, true), "save_file on a file wi
 check(not is_err(33) and vim.deep_equal(vim.fn.readfile(other_path), { "-- gone" }) and vim.deep_equal(vim.api.nvim_buf_get_lines(obuf, 0, -1, false), { "-- gone" }) and not vim.bo[obuf].modified, "write_file through a loaded buffer syncs buffer and disk: " .. text(33))
 local write_prompts = vim.tbl_filter(function(p) return p:find("wants to write", 1, true) end, ui_prompts)
 local save_prompts = vim.tbl_filter(function(p) return p:find("wants to save", 1, true) end, ui_prompts)
-check(#write_prompts == 4 and #save_prompts == 1, "confirm asked for 4 writes and 1 save, got " .. #write_prompts .. "/" .. #save_prompts)
+-- the temp dir is outside cwd: the first edit asks to save, the allowed save
+-- covers the 4 later edits of the same file
+check(#write_prompts == 4 and #save_prompts == 1, "confirm asked for 4 writes and 1 edit save, got " .. #write_prompts .. "/" .. #save_prompts)
 vim.fn.delete(tmp, "rf")
 
 -- cancel path: a pending ask resolves with an error and poll hands it over

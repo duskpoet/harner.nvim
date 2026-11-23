@@ -96,11 +96,11 @@ M.config = {
 		confirm = true,
 		allow = { "edit", "Telescope", "DiffviewOpen", "Git blame", "Git log", "Git diff" },
 	},
-	-- disk writes (write_file and save_file): by default they go straight to
-	-- disk, except outside the working directory, under .git/ or .claude/, and
-	-- files that run code when loaded (.nvim.lua, .envrc, ...), which always
-	-- ask. `confirm = true` asks for every write while auto mode is off.
-	-- edit_file never asks: it changes the buffer, unsaved and undoable.
+	-- disk writes (edit_file's save, write_file and save_file): by default they
+	-- go straight to disk, except outside the working directory, under .git/
+	-- or .claude/, and files that run code when loaded (.nvim.lua, .envrc,
+	-- ...), which always ask. `confirm = true` asks for every write while auto
+	-- mode is off. edit_file changes the buffer (undoable), then saves it.
 	-- `allow` lists directories (`~` expanded) whose files count as project
 	-- files even outside the cwd or under .claude/, e.g. a skill's data dir
 	-- `~/.claude/skills/pr-review/reviews`. Files that run code when loaded,

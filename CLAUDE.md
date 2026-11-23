@@ -399,10 +399,25 @@ the system note, so shell-dependent skills fail early instead of midway.
 Editing follows the `str_replace` shape the models are trained on: `edit_file`
 takes `path`, `old_str`, `new_str`, optional `replace_all`. It loads the file
 into a (listed, hidden) buffer with `bufadd`/`bufload` and edits it with
-`nvim_buf_set_text`, so the change is unsaved and undoable and LSP sees it.
+`nvim_buf_set_text`, so the change is undoable and LSP sees it.
 After a successful edit the buffer is shown with the cursor on the replaced
 lines and the same `Visual` highlight as `open_file` (`show_range()`, shared
-by both tools), so the user sees the unsaved change. `display_win()` picks the
+by both tools), so the user sees the change. Then `save_edit()` saves it
+through `confirm_write` (tool `edit_file`, `save_diff` as classifier
+details): Claude's `Read`/`Grep` and `bash` read the disk, so an unsaved
+edit was invisible to them. `write_buf` runs the user's `BufWritePre`
+hooks; when the buffer text changes during the write (format-on-save) the
+result tells Claude to re-read. A declined save leaves the edit in the
+buffer (not an error); `save_file` is for such leftovers and the user's own
+changes. An allowed save of a path sets `grants().saves[path]`, so later
+edits of that file in the chat save unasked (not for `writes_blocker`'s
+hard paths). `sync_disk(buf)` runs `checktime` under a temporary
+`FileChangedShell` autocmd, so nothing prompts: edit_file calls it first
+(a clean buffer older than its file is reloaded, so `old_str` matches what
+Claude read), and `write_buf` refuses to overwrite a file that changed under
+unsaved changes (`stale[buf]` remembers the conflict, because checktime
+reports it once while `:write` keeps prompting). `write_file` writes with
+`write!` on purpose. `display_win()` picks the
 window: one already showing the buffer, else `target_win()`, unless that
 holds unsaved changes the user made themselves; then a single side window is
 split off and reused for every later file. `edited[buf]` holds the
@@ -499,8 +514,8 @@ Hiding unlisted servers is not possible cheaply: `allowedMcpServers` passed
 via `--settings` blocks every claude.ai connector whatever the pattern, and
 `deniedMcpServers` by display name works but needs the names from
 `claude mcp list` (~10 s, health-checks every server). File changes only happen
-through the nvim tools: `edit_file` lands in the buffer unsaved, disk writes
-(`write_file`, `save_file`) go through `confirm_write` (unasked by default,
+through the nvim tools: disk writes (`edit_file`'s save, `write_file`,
+`save_file`) go through `confirm_write` (unasked by default,
 except the paths `auto.writes_blocker` flags).
 
 ## Conventions and gotchas

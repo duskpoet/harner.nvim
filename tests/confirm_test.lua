@@ -147,10 +147,19 @@ vim.cmd("edit " .. vim.fn.fnameescape(files[4]))
 local user_win, user_buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
 vim.api.nvim_buf_set_lines(user_buf, 0, -1, false, { "-- mine" })
 check(normal_wins() == 1, "start with one window")
+-- the temp dir is outside cwd, so each edit asks to save it; decline, leaving
+-- the edits unsaved for the multi-file save_file below
 local function edit(i)
-  return tools.call("edit_file", { path = files[i], old_str = "local v = " .. i, new_str = "local v = " .. i * 10 })
+  local res = tools.call("edit_file", { path = files[i], old_str = "local v = " .. i, new_str = "local v = " .. i * 10 })
+  if res.pending then
+    keys("n")
+    res = tools.poll(res.pending)
+  end
+  return res
 end
-check(not edit(1).isError, "edit a.lua")
+local e1 = edit(1)
+check(not e1.isError and text(e1):find("declined saving", 1, true) and vim.fn.readfile(files[1])[1] == "local v = 1", "edit a.lua, save declined, disk unchanged: " .. text(e1))
+check(vim.bo[vim.fn.bufnr(files[1])].modified, "declined save leaves the buffer modified")
 local side = vim.api.nvim_get_current_win()
 check(normal_wins() == 2 and side ~= user_win and vim.api.nvim_win_get_buf(user_win) == user_buf, "first edit split once, the user's modified buffer stays visible")
 check(not edit(2).isError and not edit(3).isError, "edit b.lua and c.lua")
@@ -223,16 +232,23 @@ check(res.isError and text(res):find("not edited", 1, true), "skip fails the cal
 check(vim.api.nvim_buf_get_lines(xbuf, 0, -1, false)[2] == "local b = 2", "skipped: buffer untouched")
 r = edit_x()
 keys("s")
+-- then the edit's own save confirm (outside cwd): decline, keeping it unsaved
+check(#floats() == 1, "after s, the edit's save asks")
+keys("n")
 res = tools.poll(r.pending)
 check(not res.isError and text(res):find("Saved the user's changes first", 1, true), "save then edit: " .. text(res))
 check(vim.deep_equal(vim.fn.readfile(x), { "local a = 10", "local b = 2" }), "the user's change is on disk")
 check(vim.deep_equal(vim.api.nvim_buf_get_lines(xbuf, 0, -1, false), { "local a = 10", "local b = 3" }) and vim.bo[xbuf].modified, "Claude's edit applied unsaved on top")
 r = tools.call("edit_file", { path = x, old_str = "local b = 3", new_str = "local b = 4" })
-check(r.pending == nil and not r.isError, "a further edit of Claude's own unsaved change does not ask")
+footer = #floats() == 1 and table.concat(vim.tbl_map(function(c) return c[1] end, vim.api.nvim_win_get_config(floats()[1]).footer)) or ""
+check(r.pending and not footer:find("drop mine", 1, true), "a further edit of Claude's own unsaved change only asks to save")
+keys("n")
+check(not tools.poll(r.pending).isError, "edit applied, save declined")
 mine("local a = 99")
 r = edit_x()
 check(r.pending and #floats() == 1, "the user changing it again makes the next edit ask")
 keys("d")
+keys("n") -- the edit's save confirm
 res = tools.poll(r.pending)
 check(not res.isError and text(res):find("Dropped the user's unsaved changes", 1, true), "drop then edit: " .. text(res))
 check(vim.deep_equal(vim.api.nvim_buf_get_lines(xbuf, 0, -1, false), { "local a = 10", "local b = 3" }), "the user's change is gone, Claude's edit applied to the file on disk")
@@ -249,6 +265,60 @@ local mine_buf = vim.api.nvim_get_current_buf()
 vim.api.nvim_buf_set_lines(mine_buf, 0, 0, false, { "-- user note" })
 check(not edit(2).isError and normal_wins() == 2, "after the user changed a.lua, the next file gets a split")
 check(vim.fn.bufwinnr(mine_buf) > 0, "a.lua with the user's change stays visible")
+
+-- 7b. an approved save runs the save hooks; one that changes the text
+-- (format-on-save) is reported
+local fmt = tmp .. "/fmt.lua"
+vim.fn.writefile({ "local f = 1" }, fmt)
+local au = vim.api.nvim_create_autocmd("BufWritePre", {
+  pattern = "*fmt.lua",
+  callback = function(ev) vim.api.nvim_buf_set_lines(ev.buf, -1, -1, false, { "-- formatted" }) end,
+})
+r = tools.call("edit_file", { path = fmt, old_str = "local f = 1", new_str = "local f = 2" })
+check(r.pending and #floats() == 1, "the edit's save asks (outside cwd)")
+keys("y")
+r = tools.poll(r.pending)
+vim.api.nvim_del_autocmd(au)
+check(not r.isError and text(r):find("formatter", 1, true), "saved, hook change reported: " .. text(r))
+check(vim.deep_equal(vim.fn.readfile(fmt), { "local f = 2", "-- formatted" }), "edit and hook change on disk")
+tools.reset_grants()
+
+-- 7c. the file changed on disk behind a loaded buffer (bash, git): a clean
+-- buffer is reloaded before matching, a modified one is not overwritten, and
+-- neither prompts (a plain :write would ask y/n and hang here)
+local autoread = vim.o.autoread
+vim.o.autoread = false
+local function touch_ahead(p, lines)
+  vim.fn.writefile(lines, p)
+  local t = os.time() + 5
+  vim.uv.fs_utime(p, t, t)
+end
+touch_ahead(fmt, { "local f = 3" })
+r = tools.call("edit_file", { path = fmt, old_str = "local f = 3", new_str = "local f = 4" })
+check(r.pending and #floats() == 1, "stale clean buffer reloaded, the edit matched the file on disk")
+keys("y")
+r = tools.poll(r.pending)
+check(not r.isError and vim.deep_equal(vim.fn.readfile(fmt), { "local f = 4" }), "and was saved: " .. text(r))
+r = tools.call("edit_file", { path = fmt, old_str = "local f = 4", new_str = "local f = 4.5" })
+check(r.pending == nil and #floats() == 0 and vim.deep_equal(vim.fn.readfile(fmt), { "local f = 4.5" }), "an allowed save covers later edits of the same file: " .. text(r))
+tools.reset_grants()
+r = tools.call("edit_file", { path = fmt, old_str = "local f = 4.5", new_str = "local f = 5" })
+check(r.pending and #floats() == 1, "a new chat asks again")
+keys("n") -- decline the save: Claude's edit stays unsaved
+tools.poll(r.pending)
+touch_ahead(fmt, { "outside" })
+r = tools.call("edit_file", { path = fmt, old_str = "local f = 5", new_str = "local f = 6" })
+keys("y")
+r = tools.poll(r.pending)
+check(r.isError and text(r):find("changed on disk", 1, true) and vim.deep_equal(vim.fn.readfile(fmt), { "outside" }), "a file changed under unsaved edits is not overwritten: " .. text(r))
+-- the user's own change on top; `d` reloads from disk, after which saving works again
+vim.api.nvim_buf_set_lines(vim.fn.bufnr(fmt), 0, -1, false, { "mine" })
+r = tools.call("edit_file", { path = fmt, old_str = "outside", new_str = "after drop" })
+keys("d") -- the save itself is covered by the grant from the `y` above
+r = tools.poll(r.pending)
+check(not r.isError and vim.deep_equal(vim.fn.readfile(fmt), { "after drop" }), "drop clears the conflict, the edit is saved: " .. text(r))
+vim.o.autoread = autoread
+tools.reset_grants()
 
 -- 8. overlapping questions queue: a second float would decline the first on WinLeave
 local q1 = tools.call("ask_user", { question = "first?", choices = { "x", "y" } })

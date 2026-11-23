@@ -843,11 +843,11 @@ end
 -- Approvals granted with `a` in a confirm, per chat session (a new chat starts
 -- asking again). Without a chat (tests) they live here.
 local function new_grants()
-	return { writes = false, commands = {}, shell = {}, browser = false }
+	return { writes = false, commands = {}, shell = {}, saves = {}, browser = false }
 end
 local fallback_grants = new_grants()
 
----@return { writes: boolean, commands: table<string, true>, shell: table<string, true>, browser: boolean }
+---@return { writes: boolean, commands: table<string, true>, shell: table<string, true>, saves: table<string, true>, browser: boolean }
 grants = function()
 	local c = require("harner.chat").active()
 	if not c then
@@ -1231,8 +1231,9 @@ M.tools.bash = {
 }
 
 -- ---------------------------------------------------------------------------
--- Editing: edit_file changes the buffer in place (unsaved, undoable); write_file
--- and save_file touch the disk, asking first only as confirm_write decides.
+-- Editing: edit_file changes the buffer in place (undoable) and saves it;
+-- write_file and save_file write too. All disk writes ask first only as
+-- confirm_write decides.
 
 ---Split text into lines; a trailing newline does not produce an empty last line.
 ---@param s string
@@ -1270,12 +1271,56 @@ local function loaded_buf(path)
 	return nil
 end
 
----Save a loaded buffer to its file.
+-- Conflicts sync_disk found, kept until the buffer is clean again: checktime
+-- reports one once, but :write keeps comparing with the time of the last read.
+local stale = {} ---@type table<integer, string>
+
+---Check `buf` against its file without any prompt (a plain :checktime or
+---:write on a stale buffer asks y/n in the middle of a tool call). A clean
+---buffer whose file changed is reloaded; for a modified one the reason
+---("conflict", "deleted", ...) is returned and nothing changes.
 ---@param buf integer
+---@return string|nil reason the file changed underneath unsaved changes
+local function sync_disk(buf)
+	if not vim.bo[buf].modified then
+		stale[buf] = nil
+	end
+	local reason
+	local au = vim.api.nvim_create_autocmd("FileChangedShell", {
+		buffer = buf,
+		callback = function()
+			local r = vim.v.fcs_reason
+			if r == "changed" and not vim.bo[buf].modified then
+				vim.v.fcs_choice = "reload"
+			else
+				vim.v.fcs_choice = ""
+				if r ~= "mode" and r ~= "time" then
+					reason = r
+				end
+			end
+		end,
+	})
+	pcall(vim.cmd, "checktime " .. buf)
+	pcall(vim.api.nvim_del_autocmd, au)
+	stale[buf] = reason or stale[buf]
+	return stale[buf]
+end
+
+---Save a loaded buffer to its file. Unless `force` (write_file replaces the
+---file on purpose), a file changed on disk since it was loaded is not
+---overwritten.
+---@param buf integer
+---@param force boolean|nil
 ---@return string|nil err
-local function write_buf(buf)
+local function write_buf(buf, force)
+	if not force then
+		local reason = sync_disk(buf)
+		if reason then
+			return "the file changed on disk since it was loaded (" .. reason .. "), not overwriting it"
+		end
+	end
 	local ok, e = pcall(vim.api.nvim_buf_call, buf, function()
-		vim.cmd("silent write")
+		vim.cmd(force and "silent write!" or "silent write")
 	end)
 	return (not ok) and tostring(e) or nil
 end
@@ -1291,7 +1336,8 @@ end
 ---@param yes string label of the confirming key
 ---@param target { tool: string, args: table, paths: string[], details: string|(fun(): string)|nil } the call, for auto mode (details only built for the classifier)
 ---@param cb fun(ok:boolean)
-local function confirm_write(title, body, yes, target, cb)
+---@param call_id integer|nil the call's id when asking later than its handler ran
+local function confirm_write(title, body, yes, target, cb, call_id)
 	local g = grants()
 	if g.writes then
 		cb(true)
@@ -1314,7 +1360,7 @@ local function confirm_write(title, body, yes, target, cb)
 		cb(true)
 		return
 	end
-	local id = calling
+	local id = call_id or calling
 	local function confirm(why)
 		local note = blocked
 		if why then
@@ -1513,8 +1559,7 @@ local function replace_in_buf(buf, path, old, new, replace_all)
 		end
 		local first, last = show_range(buf, first_row + 1, first_row + n)
 		return string.format(
-			"Edited %s: replaced %d occurrence%s (now lines %d-%d, shown in the editor). The buffer is "
-				.. "modified but not saved; the user can review it, or call save_file to write it.",
+			"Edited %s: replaced %d occurrence%s (now lines %d-%d, shown in the editor).",
 			name,
 			#hits,
 			#hits == 1 and "" or "s",
@@ -1567,8 +1612,7 @@ local function replace_in_buf(buf, path, old, new, replace_all)
 			first, last = show_range(buf, first, first + #new_lines - 1)
 			return string.format(
 				"Edited %s: replaced %d occurrence%s (now lines %d-%d, shown in the editor; old_str matched only "
-					.. "after ignoring %s, re-read the file before further edits). The buffer is modified but not "
-					.. "saved; the user can review it, or call save_file to write it.",
+					.. "after ignoring %s, re-read the file before further edits).",
 				name,
 				#starts,
 				#starts == 1 and "" or "s",
@@ -1594,12 +1638,91 @@ local function apply_edit(buf, path, old, new, replace_all)
 	return res
 end
 
+---Unified diff, disk -> buffer, of the buffers about to be written (what the
+---auto-mode classifier reads).
+---@param bufs integer[]
+---@return string
+local function save_diff(bufs)
+	local out = {}
+	for _, buf in ipairs(bufs) do
+		local name = vim.api.nvim_buf_get_name(buf)
+		local old = vim.uv.fs_stat(name) and table.concat(vim.fn.readfile(name), "\n") .. "\n" or ""
+		local new = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. "\n"
+		local ok, d = pcall((vim.text and vim.text.diff) or vim.diff, old, new, { ctxlen = 2 })
+		out[#out + 1] = "--- " .. rel(name) .. "\n" .. (ok and d or "(no diff)")
+	end
+	return table.concat(out, "\n")
+end
+
+---Save the buffer edit_file just changed, through confirm_write (unasked
+---unless the path is flagged or write confirms are on), so the disk, Claude's
+---Read/Grep and shell commands see the edit. Writing through the buffer runs
+---the user's BufWritePre hooks; when one (format-on-save) changes the text,
+---the result says so, because the next old_str must match the new text.
+---@param buf integer
+---@param path string
+---@param args table the call's arguments
+---@param res string replace_in_buf's result text
+---@param id integer|nil the call's id
+---@param resolve fun(text:string, is_error:boolean|nil)
+local function save_edit(buf, path, args, res, id, resolve)
+	local name = rel(path)
+	local target = {
+		tool = "edit_file",
+		args = args,
+		paths = { path },
+		details = function()
+			return save_diff({ buf })
+		end,
+	}
+	local function save(ok)
+		if not ok then
+			resolve(res .. " The user declined saving it: the buffer is modified, the file on disk is unchanged.")
+			return
+		end
+		if not vim.api.nvim_buf_is_valid(buf) then
+			resolve(res .. " The buffer was closed before it could be saved; the file on disk is unchanged.", true)
+			return
+		end
+		local before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+		local werr = write_buf(buf)
+		if werr then
+			resolve(res .. " Saving failed (" .. werr .. "): the edit is only in the buffer.", true)
+			return
+		end
+		local note = " Saved."
+		if vim.bo[buf].modified then
+			-- a BufWritePost hook changed it after the write: the disk lacks that
+			note = " Saved, but a save hook changed the buffer after writing; those changes are unsaved "
+				.. "(the file on disk has the edit without them)."
+		elseif not vim.deep_equal(before, vim.api.nvim_buf_get_lines(buf, 0, -1, false)) then
+			note = " Saved; a save hook (formatter) changed the file further, re-read it before the next edit."
+		end
+		resolve(res .. note)
+	end
+	-- one allowed save of a path covers its later edits in this chat (several
+	-- edits to a file outside cwd would ask or classify each time otherwise);
+	-- files that run code or grant permissions ask every time
+	local g = grants()
+	local _, hard = require("harner.auto").writes_blocker({ path })
+	if g.saves[path] and not hard then
+		save(true)
+		return
+	end
+	confirm_write("harner: Claude wants to save an edit", { name }, "save", target, function(ok)
+		if ok and not hard then
+			g.saves[path] = true
+		end
+		save(ok)
+	end, id)
+end
+
 M.tools.edit_file = {
 	description = "Replace text in a file: `old_str` must match exactly once (copy it verbatim from the file, with "
 		.. "enough surrounding lines to be unique) and is replaced by `new_str`. Set `replace_all` to change every "
-		.. "occurrence. The change is applied to the editor buffer immediately and left unsaved so the user can "
-		.. "review and undo it; call save_file to write it to disk when asked to. Prefer several small edits over "
-		.. "rewriting a file; use write_file only for new files or complete rewrites.",
+		.. "occurrence. The change is applied to the editor buffer (undoable, shown to the user) and saved to "
+		.. "disk right away, usually without asking. Prefer several small edits over rewriting a file; use "
+		.. "write_file only for new files or complete rewrites.",
 	inputSchema = schema({
 		path = { type = "string", description = "File path, absolute or relative to the working directory" },
 		old_str = { type = "string", description = "Exact text to replace" },
@@ -1623,9 +1746,13 @@ M.tools.edit_file = {
 			error("old_str and new_str are identical", 0)
 		end
 		local buf = load_buf(path)
+		-- a clean buffer may be older than the file Claude just read (changed by
+		-- bash, git, a formatter): match old_str against the file
+		sync_disk(buf)
+		local id = calling
 		if claude_owned(buf) then
 			-- errors propagate to M.call like a sync tool's
-			resolve(apply_edit(buf, path, old, new, args.replace_all))
+			save_edit(buf, path, args, apply_edit(buf, path, old, new, args.replace_all), id, resolve)
 			return
 		end
 		-- the user has unsaved changes of their own in this file: never mix
@@ -1655,15 +1782,22 @@ M.tools.edit_file = {
 					vim.cmd("silent edit!")
 				end)
 				werr = (not ok) and tostring(e) or nil
+				if ok then
+					stale[buf] = nil -- reloaded: in sync with the disk again
+				end
 			end
 			if werr then
 				resolve(string.format("Could not %s the user's changes in %s: %s", choice, name, werr), true)
 				return
 			end
 			local done, res = pcall(apply_edit, buf, path, old, new, args.replace_all)
+			if not done then
+				resolve("tool edit_file failed: " .. tostring(res), true)
+				return
+			end
 			local prefix = choice == "save" and "Saved the user's changes first. "
 				or "Dropped the user's unsaved changes first (reloaded from disk). "
-			resolve(done and prefix .. res or "tool edit_file failed: " .. tostring(res), not done)
+			save_edit(buf, path, args, prefix .. res, id, resolve)
 		end)
 	end,
 }
@@ -1674,7 +1808,7 @@ local function write_lines(path, lines)
 	local buf = loaded_buf(path)
 	if buf then
 		vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-		return write_buf(buf)
+		return write_buf(buf, true)
 	end
 	if vim.fn.writefile(lines, path) ~= 0 then
 		return "writefile failed for " .. path
@@ -1739,25 +1873,10 @@ M.tools.write_file = {
 	end,
 }
 
----Unified diff, disk -> buffer, of the buffers save_file is about to write
----(what the auto-mode classifier reads).
----@param bufs integer[]
----@return string
-local function save_diff(bufs)
-	local out = {}
-	for _, buf in ipairs(bufs) do
-		local name = vim.api.nvim_buf_get_name(buf)
-		local old = vim.uv.fs_stat(name) and table.concat(vim.fn.readfile(name), "\n") .. "\n" or ""
-		local new = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. "\n"
-		local ok, d = pcall((vim.text and vim.text.diff) or vim.diff, old, new, { ctxlen = 2 })
-		out[#out + 1] = "--- " .. rel(name) .. "\n" .. (ok and d or "(no diff)")
-	end
-	return table.concat(out, "\n")
-end
-
 M.tools.save_file = {
-	description = "Save buffers with unsaved changes (for example after edit_file) to disk, usually without "
-		.. "asking the user. After editing several files pass them all in `paths` (at most one confirm).",
+	description = "Save buffers with unsaved changes to disk (edit_file already saves its own edits; this is for "
+		.. "buffers the user changed, or an edit whose save was declined), usually without asking the user. "
+		.. "Pass several files in `paths` (at most one confirm).",
 	inputSchema = schema({
 		path = { type = "string", description = "File path, absolute or relative to the working directory" },
 		paths = { type = "array", items = { type = "string" }, description = "Several files to save at once" },

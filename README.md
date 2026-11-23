@@ -16,8 +16,9 @@ server that talks to the Neovim you are sitting in. Claude can then:
 - **show you things**: jump your window to a file and highlight the lines it
   is talking about, or open long output (diffs, tables, generated code) in a
   scratch window;
-- **edit your buffers**: changes land in the buffer unsaved, so you review
-  them with your usual tools and undo with `u`;
+- **edit your files**: changes go through the buffer (shown, undoable with
+  `u`, your format-on-save hooks run) and are saved right away, so Claude's
+  reads and shell commands see them;
 - **ask you**: questions with choices, and a confirm float before it runs an
   Ex command or a shell command.
 
@@ -155,10 +156,11 @@ can run at once; each one's tools act on the window it was asked from.
   `open_file` (jump to a file and highlight a line range), `show_page` (a
   markdown or HTML file, a picture or an http(s) URL, rendered: an overlay
   in agterm, the system viewer elsewhere)
-- change: `edit_file` (str_replace-style edit applied to the buffer, unsaved
-  and undoable), `write_file` and `save_file` (disk writes, unasked except outside the
-  working directory, `.git/`, `.claude/` and files that run code when loaded;
-  `save_file` takes several files under at most one confirm)
+- change: `edit_file` (str_replace-style edit applied to the buffer, undoable,
+  then saved), `write_file` and `save_file` (whole files / leftover modified
+  buffers, several under at most one confirm). All three write unasked except
+  outside the working directory, `.git/`, `.claude/` and files that run code
+  when loaded; a declined `edit_file` save leaves the edit in the buffer
 - interact: `ask_user` (question with optional choices), `run_command` (an Ex
   command, confirmed unless it starts with an entry of `run_command.allow`)
 - shell (opt-in, `bash = { enabled = true }`): `bash` runs a command with
@@ -186,7 +188,9 @@ write.
 
 Commands and the disk writes that ask are confirmed in a small float that
 shows the full command or file list: `y` approves, `a` approves and stops asking for the rest
-of the chat (that exact command, or all writes), `n` / `<Esc>` skips. Edited
+of the chat (that exact command, or all writes), `n` / `<Esc>` skips. Once
+an `edit_file` save of a file is allowed, later edits of that file in the
+same chat save without asking again (files that run code still ask). Edited
 files are shown in your working window; if it holds unsaved changes of your
 own, harner splits once and reuses that window for every later file. If
 Claude wants to edit a file you have unsaved changes in, it asks first: `s`
@@ -199,12 +203,12 @@ Auto mode is on by default (the winbar shows `AUTO`); `<leader>ha` toggles it
 for the current chat, and a new chat starts at `auto.enabled`. Your allow-lists and `a` grants
 still apply first. Beyond them:
 
-- with `write_file.confirm = true`, writes (`write_file`, `save_file`) inside
+- with `write_file.confirm = true`, writes (`edit_file`, `write_file`, `save_file`) inside
   the working directory run without asking (with the default `false` they
   never ask anyway);
 - writes outside the working directory or under `.git/` / `.claude/` go to
   the classifier below (it also sees the content, or the diff for
-  `save_file`). Files that run code or grant permissions always ask, auto
+  `edit_file` / `save_file`). Files that run code or grant permissions always ask, auto
   mode or not: `.nvim.lua`, `.nvimrc`, `.exrc`, `.lazy.lua`, `.envrc`,
   a `.git` file, `hooks/` and `config` under `.git/` (submodules and
   worktrees included),
@@ -312,7 +316,7 @@ require("harner").setup({
     allow = { "edit", "Telescope", "DiffviewOpen", "Git blame", "Git log", "Git diff" },
   },
   write_file = {
-    confirm = false,      -- true: ask before every write_file / save_file (auto mode off);
+    confirm = false,      -- true: ask before every disk write, edit_file's save included (auto mode off);
                           -- outside cwd, .git/, .claude/, .nvim.lua & co. always ask
     allow = {},           -- dirs written like project files (not SKILL.md, settings, .git/)
   },

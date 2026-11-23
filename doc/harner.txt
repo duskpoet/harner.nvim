@@ -28,8 +28,8 @@ server that talks to the Neovim you are sitting in. Claude can then:
   and LSP diagnostics;
 - show you things: jump your window to a file and highlight lines, or open
   long output in a scratch window;
-- edit your buffers: changes land in the buffer unsaved, so you review them
-  with your usual tools and undo with |u|;
+- edit your files: changes go through the buffer (shown, undoable with |u|,
+  format-on-save hooks run) and are saved right away;
 - ask you: questions with choices, and a confirm float before it runs an Ex
   command or a shell command.
 
@@ -180,12 +180,12 @@ Display ~
                     rendered: an overlay in agterm, else the system viewer
 
 Change ~
-    `edit_file`     str_replace-style edit applied to the buffer, unsaved
-                  and undoable
+    `edit_file`     str_replace-style edit applied to the buffer (undoable),
+                  then saved; a declined save leaves it in the buffer
     `write_file`    create or replace a whole file on disk
-    `save_file`     write modified buffers, several under one confirm
+    `save_file`     write leftover modified buffers, several under one confirm
 
-    Disk writes are unasked except outside the working directory, under
+    Disk writes (`edit_file`'s save included) are unasked except outside the working directory, under
     `.git/` or `.claude/`, and for files that run code when loaded.
 
 Interact ~
@@ -225,6 +225,9 @@ shows the full command or file list:
                    exact command, or all writes)
     `n` / <Esc>      skip
     `m`              minimize without answering (|:HarnerMinimize| restores)
+
+Once an `edit_file` save of a file is allowed, later edits of that file in
+the same chat save without asking again (files that run code still ask).
 
 Edited files are shown in your working window; if it holds unsaved changes
 of your own, harner splits once and reuses that window for every later
