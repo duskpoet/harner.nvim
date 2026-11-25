@@ -174,7 +174,9 @@ Read ~
     `get_diagnostics`
 
 Display ~
-    `show_text`     scratch window with a filetype, `q` closes it
+    `show_text`     scratch window with a filetype, `q` closes it; the next
+                    call of the chat reuses the window while it still
+                    shows text, unless Claude passes `new_window`
     `open_file`     jump to a file and highlight a line range
     `show_page`     a markdown or HTML file, a picture or an http(s) URL,
                     rendered: an overlay in agterm, else the system viewer

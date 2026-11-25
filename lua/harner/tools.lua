@@ -54,6 +54,73 @@ end
 ---@type table<string, HarnerTool>
 M.tools = {}
 
+-- The window the chat's last show_text call used (`chat.show_win`; this one
+-- when no chat is active). The next call of the same chat shows its text
+-- there instead of opening another window, as long as it still holds
+-- show_text output (not a file the user switched to), is in the current tab
+-- and is of the configured kind (float or split). Per chat, so overlapping
+-- chats do not replace each other's text.
+local fallback_show_win = nil ---@type integer|nil
+
+---@param win integer
+local function set_show_win(win)
+	local c = require("harner.chat").active()
+	if c then
+		c.show_win = win
+	else
+		fallback_show_win = win
+	end
+end
+
+---@param float boolean
+---@return integer|nil
+local function reusable_show_win(float)
+	local c = require("harner.chat").active()
+	local w = c and c.show_win or (not c and fallback_show_win) or nil
+	if
+		not w
+		or not vim.api.nvim_win_is_valid(w)
+		or vim.api.nvim_win_get_tabpage(w) ~= vim.api.nvim_get_current_tabpage()
+		or not vim.b[vim.api.nvim_win_get_buf(w)].harner_show
+	then
+		return nil
+	end
+	if (vim.api.nvim_win_get_config(w).relative ~= "") ~= float then
+		return nil
+	end
+	return w
+end
+
+---@param cfg table config.show_text
+---@param nlines integer
+---@param title string
+local function float_config(cfg, nlines, title)
+	local width = math.min(math.floor(vim.o.columns * 0.8), math.max(40, cfg.float_width or 100))
+	local height = math.min(nlines + 1, math.floor(vim.o.lines * 0.8))
+	return {
+		relative = "editor",
+		width = width,
+		height = height,
+		row = math.floor((vim.o.lines - height) / 2) - 1,
+		col = math.floor((vim.o.columns - width) / 2),
+		style = "minimal",
+		border = "rounded",
+		title = " " .. title .. " ",
+		title_pos = "center",
+	}
+end
+
+---`q` in a show_text window: a taken-over window goes back to its blank
+---buffer (closing would leave only the chat), any other closes.
+local function close_show()
+	local blank = vim.w.harner_blank
+	if vim.w.harner_reused and blank and vim.api.nvim_buf_is_valid(blank) then
+		vim.api.nvim_win_set_buf(0, blank)
+	else
+		vim.cmd("close")
+	end
+end
+
 M.tools.show_text = {
 	description = "Display text to the user in an editor window. Use this for anything longer than a few lines: "
 		.. "code snippets, diffs, generated files, tables, long explanations. Keep the chat reply itself short "
@@ -64,6 +131,11 @@ M.tools.show_text = {
 		filetype = {
 			type = "string",
 			description = "Neovim filetype for highlighting, e.g. markdown, diff, lua, python. Defaults to markdown.",
+		},
+		new_window = {
+			type = "boolean",
+			description = "Open a new window instead of replacing the text your last show_text displayed; "
+				.. "use it when the user should see both side by side.",
 		},
 	}, { "content" }),
 	handler = function(args)
@@ -78,23 +150,24 @@ M.tools.show_text = {
 		vim.bo[buf].modifiable = false
 		local title = args.title or "harner"
 		pcall(vim.api.nvim_buf_set_name, buf, string.format("harner://show/%d %s", buf, title))
+		vim.b[buf].harner_show = true
 
-		local win
-		local close = "<cmd>close<CR>" ---@type string|function
-		if cfg.mode == "float" then
-			local width = math.min(math.floor(vim.o.columns * 0.8), math.max(40, cfg.float_width or 100))
-			local height = math.min(#lines + 1, math.floor(vim.o.lines * 0.8))
-			win = vim.api.nvim_open_win(buf, true, {
-				relative = "editor",
-				width = width,
-				height = height,
-				row = math.floor((vim.o.lines - height) / 2) - 1,
-				col = math.floor((vim.o.columns - width) / 2),
-				style = "minimal",
-				border = "rounded",
-				title = " " .. title .. " ",
-				title_pos = "center",
-			})
+		local float = cfg.mode == "float"
+		local win = not args.new_window and reusable_show_win(float) or nil
+		if win then
+			-- the previous text is replaced (and wiped: bufhidden); the flag
+			-- keeps its BufWinLeave from dropping a taken-over window's mark
+			vim.w[win].harner_swapping = true
+			vim.api.nvim_win_set_buf(win, buf)
+			vim.w[win].harner_swapping = nil
+			vim.api.nvim_set_current_win(win)
+			if float then
+				local fc = float_config(cfg, #lines, title)
+				fc.style = nil
+				vim.api.nvim_win_set_config(win, fc)
+			end
+		elseif float then
+			win = vim.api.nvim_open_win(buf, true, float_config(cfg, #lines, title))
 		else
 			local tw = target_win()
 			vim.api.nvim_set_current_win(tw)
@@ -108,20 +181,29 @@ M.tools.show_text = {
 			end
 			win = vim.api.nvim_get_current_win()
 			vim.api.nvim_win_set_buf(win, buf)
-			-- local to the text buffer: the next buffer shown here gets the
-			-- window's own winbar and wrap back
-			vim.wo[win][0].winbar = "%#Title# " .. title:gsub("%%", "%%%%") .. " %*"
 			-- With the blank buffer gone no window holds an ordinary buffer:
 			-- the mark keeps this one the target (chat.target_win) so the
 			-- next tool call does not open an empty window again.
 			vim.w[win].harner_reused = reuse or nil
-			if reuse then
+			vim.w[win].harner_blank = reuse and blank or nil
+		end
+		set_show_win(win)
+		if not float then
+			-- local to the text buffer: the next buffer shown here gets the
+			-- window's own winbar and wrap back
+			vim.wo[win][0].winbar = "%#Title# " .. title:gsub("%%", "%%%%") .. " %*"
+			local blank = vim.w[win].harner_blank
+			if vim.w[win].harner_reused and blank then
 				vim.api.nvim_create_autocmd("BufWinLeave", {
 					buffer = buf,
 					once = true,
 					callback = function()
 						if vim.api.nvim_win_is_valid(win) then
+							if vim.w[win].harner_swapping then
+								return
+							end
 							vim.w[win].harner_reused = nil
+							vim.w[win].harner_blank = nil
 						end
 						-- the replaced buffer is not left behind in :ls
 						vim.schedule(function()
@@ -135,18 +217,10 @@ M.tools.show_text = {
 						end)
 					end,
 				})
-				close = function()
-					-- back to the blank buffer: closing would leave only the chat
-					if vim.w.harner_reused and vim.api.nvim_buf_is_valid(blank) then
-						vim.api.nvim_win_set_buf(0, blank)
-					else
-						vim.cmd("close")
-					end
-				end
 			end
 		end
 		vim.wo[win][0].wrap = true
-		vim.keymap.set("n", "q", close, { buffer = buf, nowait = true, desc = "Close harner window" })
+		vim.keymap.set("n", "q", close_show, { buffer = buf, nowait = true, desc = "Close harner window" })
 		return string.format("Displayed %d lines titled %q to the user.", #lines, title)
 	end,
 }

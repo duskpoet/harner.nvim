@@ -102,6 +102,14 @@ All modules live in `lua/harner/`:
   there switches back to the blank buffer, and `BufWinLeave` drops the mark
   and deletes the blank buffer if hidden. The title winbar and `wrap` are
   `:setlocal` on the text buffer, so the next buffer in the window has none.
+  The window of a chat's last show_text (`chat.show_win`, per chat so
+  overlapping chats keep their own text) is reused by that chat's next one (buffer swapped, float resized and retitled) while it is in
+  the current tab, still holds show_text output (`b:harner_show`, so not
+  after the user put a file there) and matches the mode (float / split);
+  the `new_window` argument opts out for side-by-side texts.
+  A taken-over window keeps its blank buffer in `w:harner_blank`;
+  `w:harner_swapping` stops the old text's `BufWinLeave` from dropping the
+  mark during the swap.
 - `render.lua` — transcript decorations (`config.render`). `attach(buf,
   limit)` hooks `nvim_buf_attach` and re-renders the whole buffer 40 ms after
   the last change (namespace `harner_render`, errors reported once). Markdown

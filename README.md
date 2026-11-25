@@ -152,7 +152,9 @@ can run at once; each one's tools act on the window it was asked from.
 
 - read: `get_current_buffer`, `get_cursor`, `get_selection`, `list_buffers`,
   `get_diagnostics`
-- display: `show_text` (scratch window with a filetype, `q` closes it),
+- display: `show_text` (scratch window with a filetype, `q` closes it; the
+  next call of the chat reuses the window while it still shows text, unless
+  Claude passes `new_window`),
   `open_file` (jump to a file and highlight a line range), `show_page` (a
   markdown or HTML file, a picture or an http(s) URL, rendered: an overlay
   in agterm, the system viewer elsewhere)
